@@ -5,7 +5,12 @@ import jakarta.persistence.EntityNotFoundException;
 import ku.restaurant.dto.RestaurantRequest;
 import ku.restaurant.entity.Restaurant;
 import ku.restaurant.repository.RestaurantRepository;
+import ku.restaurant.util.LogSanitizer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -14,6 +19,8 @@ import java.util.UUID;
 
 @Service
 public class RestaurantService {
+
+    Logger logger = LoggerFactory.getLogger(RestaurantService.class);
 
     private RestaurantRepository repository;
 
@@ -39,6 +46,8 @@ public class RestaurantService {
 
         restaurant.setCreatedAt(Instant.now());
         Restaurant record = repository.save(restaurant);
+        logger.info("Restaurant created: id={} name='{}' by {}",
+                    record.getId(), LogSanitizer.clean(record.getName()), currentUser());
         return record;
     }
 
@@ -61,13 +70,25 @@ public class RestaurantService {
         record.setLocation(requestBody.getLocation());
 
         record = repository.save(record);
+        logger.info("Restaurant updated: id={} name='{}' by {}",
+                    record.getId(), LogSanitizer.clean(record.getName()), currentUser());
         return record;
     }
 
     public Restaurant delete(UUID id) {
         Restaurant record = getRestaurantById(id);
         repository.deleteById(id);
+        logger.info("Restaurant deleted: id={} name='{}' by {}",
+                    record.getId(), LogSanitizer.clean(record.getName()), currentUser());
         return record;
+    }
+
+    // Who is doing this? (the username of the logged-in caller, for the audit log)
+    private String currentUser() {
+        Authentication authentication =
+                SecurityContextHolder.getContext().getAuthentication();
+        return authentication == null ? "unknown"
+                                      : LogSanitizer.clean(authentication.getName());
     }
 
     public Restaurant getRestaurantByName(String name) {

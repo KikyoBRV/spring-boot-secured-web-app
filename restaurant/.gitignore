@@ -5,6 +5,9 @@ target/
 !**/src/test/**/target/
 .env
 
+# Log files (Lab 5) - never commit them
+log/
+
 ### STS ###
 .apt_generated
 .classpath

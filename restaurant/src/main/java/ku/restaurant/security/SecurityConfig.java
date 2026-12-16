@@ -1,11 +1,17 @@
 package ku.restaurant.security;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authorization.AuthorizationEventPublisher;
+import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.authorization.event.AuthorizationDeniedEvent;
+import org.springframework.security.authorization.event.AuthorizationGrantedEvent;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
@@ -14,6 +20,8 @@ import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+import java.util.function.Supplier;
 
 @Configuration
 public class SecurityConfig {
@@ -87,6 +95,30 @@ public class SecurityConfig {
         http.addFilterBefore(authenticationJwtTokenFilter(),
                              UsernamePasswordAuthenticationFilter.class);
         return http.build();
+    }
+
+    // Makes Spring Security publish an event for EVERY access decision, which
+    // listener/AuthorizationEventListener turns into the access control log (Lab 5).
+    // Spring's own publisher only reports DENIED decisions, so this one reports both:
+    // a granted decision becomes an AuthorizationGrantedEvent, a denied one an AuthorizationDeniedEvent.
+    @Bean
+    public AuthorizationEventPublisher authorizationEventPublisher(
+            ApplicationEventPublisher applicationEventPublisher) {
+        return new AuthorizationEventPublisher() {
+            @Override
+            public <T> void publishAuthorizationEvent(Supplier<Authentication> authentication,
+                                                      T object,
+                                                      AuthorizationResult result) {
+                if (result == null)
+                    return;
+                if (result.isGranted())
+                    applicationEventPublisher.publishEvent(
+                            new AuthorizationGrantedEvent<>(authentication, object, result));
+                else
+                    applicationEventPublisher.publishEvent(
+                            new AuthorizationDeniedEvent<>(authentication, object, result));
+            }
+        };
     }
 
     @Bean

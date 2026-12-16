@@ -7,6 +7,8 @@ import io.jsonwebtoken.UnsupportedJwtException;
 import io.jsonwebtoken.security.SignatureException;
 import jakarta.persistence.EntityExistsException;
 import jakarta.persistence.EntityNotFoundException;
+import jakarta.servlet.http.HttpServletRequest;
+import ku.restaurant.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -16,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.ErrorResponse;
@@ -34,7 +37,9 @@ import java.util.TreeSet;
  * One place that decides what every error looks like.
  *
  * Clients only ever see short, generic messages (OWASP ASVS 16.5.1: no stack
- * traces, queries or other internals). The details go to the log instead.
+ * traces, queries or other internals). The details go to the log instead, together
+ * with where the request came from (method, path, client address), so an
+ * investigator can follow what happened (ASVS 16.2.1).
  *
  * Exceptions thrown inside controllers reach this class automatically.
  * Exceptions thrown by security components that run BEFORE Spring MVC
@@ -50,7 +55,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, String>> handleValidationExceptions(
-            MethodArgumentNotValidException ex) {
+            MethodArgumentNotValidException ex, HttpServletRequest request) {
 
         // A field can break several rules at once; keep every message,
         // sorted so the response is always the same for the same input.
@@ -63,23 +68,24 @@ public class GlobalExceptionHandler {
         grouped.forEach((field, messages) ->
                 errors.put(field, String.join("; ", messages)));
 
-        logger.warn("Input validation failed: {}", errors);
+        logger.error("JSON Input Error: {} ({})", errors, where(request));
 
         return new ResponseEntity<>(errors, HttpStatus.BAD_REQUEST);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<String> handleUnreadableBody(
-            HttpMessageNotReadableException ex) {
+            HttpMessageNotReadableException ex, HttpServletRequest request) {
         // The exception text can echo client input, so it is not logged or returned
-        logger.warn("Unreadable request body");
+        logger.warn("Unreadable request body ({})", where(request));
         return new ResponseEntity<>("Malformed JSON request", HttpStatus.BAD_REQUEST);
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<String> handleTypeMismatch(
-            MethodArgumentTypeMismatchException ex) {
-        logger.warn("Invalid value for parameter '{}'", ex.getName());
+            MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+        logger.warn("Invalid value for parameter '{}' ({})",
+                    LogSanitizer.clean(ex.getName()), where(request));
         return new ResponseEntity<>("Invalid value for parameter '" + ex.getName() + "'",
                                     HttpStatus.BAD_REQUEST);
     }
@@ -88,28 +94,34 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(EntityNotFoundException.class)
     public ResponseEntity<String> handleEntityNotFoundExceptions(
-            EntityNotFoundException ex) {
+            EntityNotFoundException ex, HttpServletRequest request) {
+        logger.info("Not found: {} ({})", LogSanitizer.clean(ex.getMessage()), where(request));
         return new ResponseEntity<>(ex.getMessage(), HttpStatus.NOT_FOUND);
     }
 
     @ExceptionHandler(EntityExistsException.class)
     public ResponseEntity<String> handleEntityExistsExceptions(
-            EntityExistsException ex) {
+            EntityExistsException ex, HttpServletRequest request) {
+        logger.warn("Rejected, already exists: {} ({})",
+                    LogSanitizer.clean(ex.getMessage()), where(request));
         return new ResponseEntity<>(ex.getMessage(), HttpStatus.BAD_REQUEST);
     }
 
     // Safety net for races, e.g. two requests creating the same unique value at once.
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<String> handleDataIntegrityViolation(
-            DataIntegrityViolationException ex) {
-        logger.warn("Data integrity violation: {}", ex.getClass().getSimpleName());
+            DataIntegrityViolationException ex, HttpServletRequest request) {
+        logger.warn("Data integrity violation: {} ({})",
+                    ex.getClass().getSimpleName(), where(request));
         return new ResponseEntity<>("The request conflicts with existing data",
                                     HttpStatus.CONFLICT);
     }
 
     // ---------- Authentication (401) and authorization (403) ----------
 
-    // Wrong username or wrong password: the same generic message for both
+    // Wrong username or wrong password: the same generic message for both.
+    // Not logged here: AuthenticationEventListener already logs the failed login
+    // and says whether it was the username or the password.
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<String> handleBadCredentialsExceptions(
             BadCredentialsException ex) {
@@ -120,11 +132,18 @@ public class GlobalExceptionHandler {
     // no token, unknown user inside a token, disabled account, ...
     @ExceptionHandler(AuthenticationException.class)
     public ResponseEntity<String> handleAuthenticationExceptions(
-            AuthenticationException ex) {
+            AuthenticationException ex, HttpServletRequest request) {
+        // "No login at all" is already in the access control log
+        // (AuthorizationEventListener), so only the other cases are logged here.
+        if (!(ex instanceof InsufficientAuthenticationException))
+            logger.warn("Authentication failed: {} ({})",
+                        ex.getClass().getSimpleName(), where(request));
         return new ResponseEntity<>("Unauthorized", HttpStatus.UNAUTHORIZED);
     }
 
-    // Logged in, but the role is not allowed to do this
+    // Logged in, but the role is not allowed to do this.
+    // Not logged here: AuthorizationEventListener already logs the denial together
+    // with the user's roles.
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<String> handleAccessDeniedExceptions(
             AccessDeniedException ex) {
@@ -133,8 +152,10 @@ public class GlobalExceptionHandler {
 
     // Thrown by JwtUtil / JwtAuthFilter. The client gets a short fixed message;
     // jjwt's own (more detailed) message is only written to the log.
+    // (The token itself is never logged: ASVS 16.2.5.)
     @ExceptionHandler(JwtException.class)
-    public ResponseEntity<String> handleJwtExceptions(JwtException ex) {
+    public ResponseEntity<String> handleJwtExceptions(JwtException ex,
+                                                      HttpServletRequest request) {
         String message = switch (ex) {
             case ExpiredJwtException _ -> "JWT token is expired";
             case SignatureException _ -> "Invalid JWT signature";
@@ -142,7 +163,7 @@ public class GlobalExceptionHandler {
             case UnsupportedJwtException _ -> "JWT token is unsupported";
             default -> "Invalid JWT token";
         };
-        logger.warn("{} ({})", message, clean(ex.getMessage()));
+        logger.warn("{} ({}) ({})", message, LogSanitizer.clean(ex.getMessage()), where(request));
         return new ResponseEntity<>(message, HttpStatus.UNAUTHORIZED);
     }
 
@@ -151,30 +172,31 @@ public class GlobalExceptionHandler {
     // Catches everything not handled above so that no stack trace or internal
     // detail ever reaches the client, and so that the error is still logged in full.
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<String> handleAllExceptions(Exception ex) {
+    public ResponseEntity<String> handleAllExceptions(Exception ex,
+                                                      HttpServletRequest request) {
 
         // Spring MVC's own exceptions (405 wrong method, 404 no such path,
         // 415 wrong content type, ...) already know their status: keep it.
         if (ex instanceof ErrorResponse errorResponse) {
             HttpStatusCode status = errorResponse.getStatusCode();
             HttpStatus known = HttpStatus.resolve(status.value());
-            logger.warn("Request failed with status {} ({})",
-                        status.value(), ex.getClass().getSimpleName());
+            logger.warn("Request failed with status {} [{}] ({})",
+                        status.value(), ex.getClass().getSimpleName(), where(request));
             return ResponseEntity.status(status)
                                  .headers(errorResponse.getHeaders())
                                  .body(known != null ? known.getReasonPhrase() : "Error");
         }
 
-        logger.error("Unexpected error", ex);
+        // The full stack trace goes to the log (and only there)
+        logger.error("Unexpected error ({})", where(request), ex);
         return new ResponseEntity<>("Internal server error",
                                     HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
-    // Text that came from a client must not be able to forge log lines
-    private static String clean(String text) {
-        if (text == null)
-            return "";
-        String oneLine = text.replaceAll("[\\r\\n\\t]", " ");
-        return oneLine.length() > 200 ? oneLine.substring(0, 200) + "..." : oneLine;
+    // "Where" part of a log line: what was requested and from which address.
+    // Client-controlled text is cleaned so it cannot forge extra log lines.
+    private static String where(HttpServletRequest request) {
+        return LogSanitizer.clean(request.getMethod() + " " + request.getRequestURI())
+               + " from " + LogSanitizer.clean(request.getRemoteAddr());
     }
 }

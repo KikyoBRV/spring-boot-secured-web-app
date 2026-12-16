@@ -18,7 +18,7 @@ Google OAuth login.
 - [x] Lab 2 - Spring API Authentication with JWT
 - [x] Lab 3 - Authorization (Spring profiles, PostgreSQL, role-based access control)
 - [x] Lab 4 - Input Validation, Error Handling
-- [ ] Lab 5 - Logging
+- [x] Lab 5 - Logging
 - [ ] Lab 6 - Pagination
 - [ ] Lab 7 - Database Encryption
 - [ ] Lab 8 - Frontend
@@ -173,6 +173,49 @@ Other changes in this lab:
 - Access denied is now a real `403`. (In Lab 3 it showed up as `401`, because the container's error
   page is requested without the login. The lab's screenshots show 401; 403 is the correct code.)
 - Any other method on `/api/restaurants/**` is admin-only, so a method added later is not open to normal users by accident.
+
+## Lab 5: logging
+
+All logging goes through SLF4J (no `System.out`). Log levels are set in `application.properties`
+(root `info`, Spring web `info`, Hibernate `warn`). Every line is written to the console **and** to
+`restaurant/log/restaurant-api.log` (folder is git-ignored). Each line has a timestamp with an explicit
+UTC offset, the level, the thread and the logger name (OWASP ASVS 16.2.1 / 16.2.2). This file is the
+only place the application writes logs to (ASVS 16.2.3).
+
+| What | Where | Level |
+| --- | --- | --- |
+| Successful login, with the person's **roles** and how they logged in | `listener/AuthenticationEventListener` | INFO |
+| Failed login, saying whether the **username** or the **password** was wrong | `listener/AuthenticationEventListener` | WARN |
+| Every access decision with user, **roles**, method, path and client address (Lab 5 homework) | `listener/AuthorizationEventListener` | denied = WARN, granted = DEBUG |
+| Validation errors, bad JWTs, not found, duplicates, unexpected errors (with stack trace) | `controller/GlobalExceptionHandler` | WARN / ERROR |
+| New user registered, restaurant created / updated / deleted and by whom | `UserService`, `RestaurantService` | INFO |
+
+Example lines:
+
+```text
+INFO  k.r.l.AuthenticationEventListener : jenny has successfully logged in at 2026-12-16T11:12:00.250534Z with roles [ROLE_USER] using [PASSWORD]
+WARN  k.r.l.AuthenticationEventListener : Failed login attempt [incorrect PASSWORD] for username 'jenny'
+WARN  k.r.l.AuthenticationEventListener : Failed login attempt [incorrect USERNAME]
+WARN  k.r.listener.AuthorizationEventListener : Access DENIED: user=jenny roles=[ROLE_USER] request=POST /api/restaurants from 0:0:0:0:0:0:0:1
+DEBUG k.r.listener.AuthorizationEventListener : Access granted: user=jenny roles=[ROLE_USER] request=GET /api/restaurants from 0:0:0:0:0:0:0:1
+INFO  k.restaurant.service.RestaurantService : Restaurant created: id=0eecf17b-... name='Hotto Bun' by bossman
+```
+
+Granted decisions are DEBUG because there is one for every request, so they are hidden by default.
+The `test` profile turns them on; in `dev`, set
+`logging.level.ku.restaurant.listener.AuthorizationEventListener=debug` to see them.
+
+The clients still get only generic messages (`Bad credentials`, `Access denied`, ...); the details are only in the log.
+
+What is deliberately **not** logged (OWASP ASVS 16.2.5):
+- passwords, and JWTs (the token itself is never written),
+- the typed username when it does not exist (people sometimes type their password into that field),
+- raw client text: line breaks and other control characters are replaced and long text is cut
+  (`util/LogSanitizer`), so a username such as `evil\nINFO FAKE ...` cannot forge extra log lines.
+
+Spring Security 7 adds a `FACTOR_PASSWORD` entry next to the roles (it records *how* the person
+authenticated). The log shows it separately as `using [PASSWORD]`, so `roles` only lists real roles
+(`util/AuthorityLog`).
 
 ## Restaurant endpoints
 
