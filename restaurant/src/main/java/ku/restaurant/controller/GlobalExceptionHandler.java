@@ -18,6 +18,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.AuthenticationException;
@@ -154,6 +155,19 @@ public class GlobalExceptionHandler {
     public ResponseEntity<String> handleBadCredentialsExceptions(
             BadCredentialsException ex) {
         return new ResponseEntity<>(ex.getMessage(), HttpStatus.UNAUTHORIZED);
+    }
+
+    // A failure INSIDE the authentication machinery, for example the user's record could not be
+    // loaded or decrypted. Spring wraps those in an AuthenticationServiceException, which is
+    // still an AuthenticationException, so without this handler it would be reported as a
+    // plain 401 and the real cause would never be logged. It is a server problem, not a wrong
+    // password: the login is refused (fail closed), but as a 500 with the cause in the log.
+    @ExceptionHandler(AuthenticationServiceException.class)
+    public ResponseEntity<String> handleAuthenticationServiceExceptions(
+            AuthenticationServiceException ex, HttpServletRequest request) {
+        logger.error("Authentication could not be completed ({})", where(request), ex);
+        return new ResponseEntity<>("Internal server error",
+                                    HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
     // Everything else that means "you are not authenticated":

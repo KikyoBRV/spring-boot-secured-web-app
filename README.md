@@ -20,7 +20,7 @@ Google OAuth login.
 - [x] Lab 4 - Input Validation, Error Handling
 - [x] Lab 5 - Logging
 - [x] Lab 6 - Pagination
-- [ ] Lab 7 - Database Encryption
+- [x] Lab 7 - Database Encryption
 - [ ] Lab 8 - Frontend
 - [ ] Lab 9 - Google OAuth Login
 
@@ -37,12 +37,15 @@ cp src/main/resources/.env.example src/main/resources/.env
 ```
 
 `.env` holds private configuration and is git-ignored, so it must be created
-from `.env.example` after cloning. Then fill in the two secrets it asks for:
+from `.env.example` after cloning. Then fill in the three secrets it asks for:
 
 ```bash
 openssl rand -hex 16   # use as SPRING_DATASOURCE_PASSWORD
 openssl rand -hex 32   # use as JWT_SECRET (the app refuses to start without 256+ bits)
+openssl rand -hex 32   # use as DB_SECRET, the database column encryption key (Lab 7; exactly 64 hex characters)
 ```
+
+Run the third command separately from the second: `JWT_SECRET` and `DB_SECRET` must be two different random values.
 
 ### 2. Pick a profile
 
@@ -69,7 +72,8 @@ Later, `docker start postgres_restaurant` brings the same database (and its data
 SPRING_PROFILES_ACTIVE=test ./mvnw spring-boot:run
 ```
 
-The H2 console is at <http://localhost:8090/h2-console> (JDBC URL `jdbc:h2:mem:restaurant`, user/password `test`/`test`).
+The H2 console is at <http://localhost:8090/h2-console>. Log in with JDBC URL `jdbc:h2:mem:restaurant;CIPHER=AES`,
+user `test` and password `filepwd userpwd` (file password, a space, user password; see Lab 7).
 
 `./mvnw test` always uses the `test` profile with a throwaway JWT secret, so it needs neither Docker nor `.env`.
 
@@ -252,6 +256,76 @@ exist (a server error). The limits were chosen like this:
 - `sortBy` is an allow-list, so a client cannot name `id` or any other field.
 - The `id` is added as a second sort key, so restaurants with the same rating (or location) keep the same
   order between requests and a page never repeats or skips a restaurant.
+
+## Lab 7: database encryption
+
+Two layers, which protect against different things.
+
+### 1. Transparent Data Encryption (TDE): the database file at rest
+
+The whole database file is encrypted, so someone who steals the disk, a backup or the file itself
+sees only random bytes. It does **not** hide anything from someone who can log in to the database:
+the DBMS decrypts for them.
+
+| Database | How | Status here |
+| --- | --- | --- |
+| H2 (`test` profile) | add `;CIPHER=AES` to the URL and give a **two-part password**: `<file password> <user password>` | done: `jdbc:h2:mem:restaurant;CIPHER=AES`, password `filepwd userpwd` (throwaway values) |
+| MySQL | `SET GLOBAL default_table_encryption=ON` (or `ENCRYPTION='Y'` per schema/table) plus a keyring plugin | not used: this project uses PostgreSQL |
+| PostgreSQL (`dev` profile) | no built-in TDE. Needs an extension (EDB, Percona `pg_tde`) or encryption of the disk/volume underneath (FileVault, LUKS, an encrypted Docker volume) | not installed: the lab says to skip it here, but a production setup should have one of them |
+
+Important detail about H2: an **in-memory** database (`mem:`) has no file, so `CIPHER=AES` there only shows how the
+option is written. To get real at-rest encryption, point the URL at a file (the git-ignored `data/` folder):
+
+```bash
+SPRING_PROFILES_ACTIVE=test SPRING_DATASOURCE_URL="jdbc:h2:file:./data/restaurant;CIPHER=AES" ./mvnw spring-boot:run
+```
+
+Checked: with a file database, the plain file contained the username, `ROLE_USER` and the password hash as readable text; the
+`CIPHER=AES` file contained none of them, and opening it with a wrong file password failed. In the H2 console you
+need the same URL and the two-part password, and you see the data decrypted (the console is "a developer using the DBMS").
+
+### 2. Column-level encryption: one column, encrypted by the application
+
+`User.name` is encrypted by the application before it is written, so even someone who **can** read the database (`psql`,
+the H2 console, a backup) sees only ciphertext. It is decrypted only inside the application.
+
+```text
+ username | role      | name
+ alice    | ROLE_USER | v1:DPI0rOj8dKpOqwOh57fjx4YXbOzAdpI...
+```
+
+How: `@Convert(converter = AttributeEncryptor.class)` on the attribute; `security/AttributeEncryptor` implements
+JPA's `AttributeConverter` (encrypt in `convertToDatabaseColumn`, decrypt in `convertToEntityAttribute`).
+The key is `DB_SECRET` from `.env` (`db.secret=${DB_SECRET}`).
+
+What is **not** encrypted, and why: the `password` is already a one-way Argon2id hash and never needs to be read back;
+the `username` is used in `WHERE` clauses and the unique constraint, which cannot work on randomized ciphertext.
+
+The encryptor improves on the plain `AES` example in the lab:
+
+| Lab example | Problem | Here |
+| --- | --- | --- |
+| `Cipher.getInstance("AES")` | means AES/ECB: equal names give equal ciphertext, and changed data is not detected | AES-256-**GCM**: authenticated, so a modified value is rejected instead of decrypting to garbage |
+| no IV | same reason | a new random 12-byte IV per value, stored with the ciphertext (two users named "Alicia" get different ciphertext, tested) |
+| one shared `Cipher` object | `Cipher` is not thread-safe, but the encryptor is a singleton used by many requests at once | a new `Cipher` per call |
+| key = the text itself (a 32-character hex string) | that is only 128 bits of randomness, and the example key printed in the lab PDF is public | 64 hex characters = 32 random bytes (a full 256 bits), generated locally |
+| `null` / default charset | `NullPointerException`; encoding depends on the machine | `null` allowed, UTF-8 |
+| no format marker | no way to change the format or key later | stored as `v1:` + Base64 |
+
+Behaviour worth knowing (all tested):
+- **Key handling.** The app refuses to start when `DB_SECRET` is missing, empty or not exactly 64 hex characters, and never prints the key.
+- **Wrong key or modified data** fails closed: the login or request gets `500 Internal server error`, the real cause
+  (`Could not decrypt a database column value ...`) is logged at ERROR, and nothing about the data is logged. Spring wraps
+  a failure while loading the user in an authentication exception, so `GlobalExceptionHandler` now treats that as a `500`
+  (it used to be reported as a plain `401` with no cause in the log).
+- **Existing rows** written before this lab (plain text in `name`) are still readable, with a WARN in the log, so existing users are not locked out;
+  they are encrypted the next time the row is saved. In a development database you can also just start from a fresh one.
+- **Lose the key, lose the data.** Back up `DB_SECRET` somewhere safe. Changing it makes the existing encrypted names unreadable.
+  (The `v1:` prefix is there so a future key rotation can tell old and new formats apart.)
+- For real deployments keep the key in a secrets manager (for example HashiCorp Vault), not in a file.
+
+Tests: `AttributeEncryptorTest` (9 unit tests: round trip, random IV, tamper detection, wrong key, null/empty/Thai text,
+legacy plain text, bad keys). `./mvnw test` supplies throwaway keys, so it still needs no `.env` and no Docker.
 
 ## Restaurant endpoints
 

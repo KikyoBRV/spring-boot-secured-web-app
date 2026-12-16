@@ -8,6 +8,11 @@ target/
 # Log files (Lab 5) - never commit them
 log/
 
+# H2 database files, if you point the test profile at a file database (Lab 7)
+data/
+*.mv.db
+*.trace.db
+
 ### STS ###
 .apt_generated
 .classpath

@@ -1,6 +1,7 @@
 package ku.restaurant.entity;
 
 import jakarta.persistence.*;
+import ku.restaurant.security.AttributeEncryptor;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -18,6 +19,14 @@ public class User {
     private String username;
     private String password;
 
+    // Column-level encryption (Lab 7): the name is stored encrypted, so even someone who
+    // can read the database directly (psql, a backup, a stolen disk) cannot read it.
+    // Not encrypted: the password, which is already a one-way Argon2id hash, and the
+    // username, which is used in WHERE clauses and the unique constraint (randomized
+    // encryption would make "find by username" impossible).
+    // length 512: the encrypted form is about 1.4x longer than the name plus 40 characters.
+    @Convert(converter = AttributeEncryptor.class)
+    @Column(length = 512)
     private String name;
     private String role;
     private Instant createdAt;
