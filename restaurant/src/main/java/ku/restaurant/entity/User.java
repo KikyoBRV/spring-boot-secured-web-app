@@ -29,6 +29,14 @@ public class User {
     @Column(length = 512)
     private String name;
     private String role;
+
+    // Where the account comes from (Lab 9): LOCAL = signed up with a password,
+    // GOOGLE = created by "Login with Google". Rows from before Lab 9 have no value,
+    // which means LOCAL.
+    public static final String PROVIDER_LOCAL = "LOCAL";
+    public static final String PROVIDER_GOOGLE = "GOOGLE";
+    private String provider;
+
     private Instant createdAt;
 
     public UUID getId() {
@@ -69,6 +77,14 @@ public class User {
 
     public void setRole(String role) {
         this.role = role;
+    }
+
+    public String getProvider() {
+        return provider;
+    }
+
+    public void setProvider(String provider) {
+        this.provider = provider;
     }
 
     public Instant getCreatedAt() {

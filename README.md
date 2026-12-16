@@ -22,7 +22,7 @@ Google OAuth login.
 - [x] Lab 6 - Pagination
 - [x] Lab 7 - Database Encryption
 - [x] Lab 8 - Frontend (cookie-based login, HTTPS, React app)
-- [ ] Lab 9 - Google OAuth Login
+- [x] Lab 9 - Google OAuth Login (needs your own Google client id to try it for real)
 
 ## Running the backend
 
@@ -46,6 +46,8 @@ openssl rand -hex 32   # use as DB_SECRET, the database column encryption key (L
 ```
 
 Run the third command separately from the second: `JWT_SECRET` and `DB_SECRET` must be two different random values.
+
+Optional (Lab 9): `GOOGLE_CLIENT_ID` (and `GOOGLE_ALLOWED_DOMAIN`) enable "Login with Google". Without them everything else works; see Lab 9 for how to get a client id.
 
 ### 2. Create the HTTPS certificate (Lab 8)
 
@@ -155,7 +157,7 @@ On the `test` profile, run `UPDATE USER_INFO SET ROLE = 'ROLE_ADMIN' WHERE USERN
 
 | DTO | Rules |
 | --- | --- |
-| `SignupRequest` | `username` 4-50 chars, `password` 8-128 chars (ASVS 6.2.1), `name` letters only |
+| `SignupRequest` | `username` 4-50 chars, letters/digits/`.`/`_`/`-` only (no `@`, since Lab 9), `password` 8-128 chars (ASVS 6.2.1), `name` letters only |
 | `LoginRequest` | `username` and `password` not blank (no minimum length, so a login form does not reveal the password rules) |
 | `RestaurantRequest` | `name` and `location` not blank (max 255), `rating` between 1 and 5, `id` mandatory on `PUT` only |
 
@@ -233,7 +235,7 @@ What is deliberately **not** logged (OWASP ASVS 16.2.5):
 - passwords, and JWTs (the token itself is never written),
 - the typed username when it does not exist (people sometimes type their password into that field),
 - raw client text: line breaks and other control characters are replaced and long text is cut
-  (`util/LogSanitizer`), so a username such as `evil\nINFO FAKE ...` cannot forge extra log lines.
+  (`util/LogSanitizer`), so a username such as `evil\nINFO FAKE ...` cannot forge extra log lines. (Since Lab 9, signup refuses such usernames anyway; the cleaning stays for everything else a client can send, such as a Google display name.)
 
 Spring Security 7 adds a `FACTOR_PASSWORD` entry next to the roles (it records *how* the person
 authenticated). The log shows it separately as `using [PASSWORD]`, so `roles` only lists real roles
@@ -370,7 +372,7 @@ legacy plain text, bad keys). `./mvnw test` supplies throwaway keys, so it still
 | GET | `/api/auth/me` | logged in | `{"username": "...", "role": "ROLE_USER"}`. The browser cannot read the HttpOnly cookie, so the frontend asks the server who is logged in. Includes the **role** (Lab 8 homework) so the frontend can show different menus |
 | POST | `/api/auth/logout` | public | invalidates the token and deletes the cookie. Always succeeds, even with a missing or expired cookie, so a stale cookie can always be cleared |
 
-The public endpoints are now listed one by one (POST only) instead of `/api/auth/**`, so `/me` needs a login and anything added
+The public endpoints are now listed one by one (POST only; Lab 9 added `/api/auth/google`) instead of `/api/auth/**`, so `/me` needs a login and anything added
 under `/api/auth` later is protected by default.
 
 **Logout really invalidates the token.** Each token has an id (`jti`); `JwtUtil` keeps the ids of the tokens that are still allowed in memory,
@@ -435,6 +437,96 @@ Add page, or Postman.
 - In a real browser (temporary plain-HTTP localhost setup, because a certificate was not trusted yet): redirect to login, login, wrong password, paging, role-based menu, add restaurant
   (duplicate rejected, valid added), register (duplicate rejected), logout, expiry after the token lifetime (lab step 22) and the CORS misconfiguration (lab step 20: the console shows "blocked by CORS policy").
 - Not tested: the final HTTPS-in-the-browser run with your own mkcert certificates (that needs the trust step on your machine).
+
+## Lab 9: login with Google (OAuth / OpenID Connect)
+
+Users can click "Continue with Google" instead of typing a password. **I could not try a real Google sign-in** (it needs your Google account and a client id
+of your own), so the part that touches Google is tested with forged tokens against Google's real public keys, and the rest with a stand-in for Google's verification (see "What was tested").
+Without a client id the app runs exactly as before: the button is replaced by a note, and `POST /api/auth/google` answers `503 Google login is not configured`.
+
+### Part I: create the Google client id (you do this, once)
+
+This is your Google account, so it is not something to automate. Summary of the lab's steps (the screenshots are in the Lab 9 PDF):
+
+1. Sign in at <https://console.cloud.google.com> with your `@ku.th` account and create a project (for example "Restaurant App").
+2. **APIs & Services > OAuth consent screen** (now "Google Auth Platform"): *Get started*, app name, your e-mail as support e-mail, audience **Internal** (only people in your organization), contact e-mail, *Create*.
+3. **Clients > Create client**: type **Web application**, any name.
+4. **Authorized JavaScript origins**: add `https://localhost:3001` (exactly this, with `https`). Authorized redirect URIs: leave empty (this flow does not use any).
+5. Copy the **Client ID** (`....apps.googleusercontent.com`). The *client secret* is not needed and must not go into this project: Google's ID token is verified with Google's public keys.
+6. Put the client id in **two** places, then restart both apps (Google can take a few minutes to start accepting a new client):
+   - backend `restaurant/src/main/resources/.env`: `GOOGLE_CLIENT_ID=...`
+   - frontend `restaurant-frontend/.env.local`: `VITE_GOOGLE_CLIENT_ID=...`
+
+Optional: `GOOGLE_ALLOWED_DOMAIN=ku.th` in the backend `.env` makes the **server** accept only accounts of that domain, whatever the consent-screen setting.
+Then open <https://localhost:3001/login> (Firefox is the lab's suggestion if Chrome complains about the certificate) and use the Google button. The first login creates the account.
+
+### How it works
+
+```text
+[React]  user clicks "Continue with Google"
+   |  Google Identity Services (script from accounts.google.com) signs the user in at Google
+   v
+[React]  receives the Google ID token ("credential", a JWT signed by Google)
+   |  POST /api/auth/google  { "credential": "..." }
+   v
+[Spring] verifies the token with Google's public keys, finds or creates the user (username = e-mail),
+         makes OUR OWN JWT and puts it in the same HttpOnly "__Host-token" cookie as the password login
+   v
+[React]  every later request carries the cookie automatically (/api/restaurants, /api/auth/me, ...)
+```
+
+The Google token is used once and never stored in the browser. After the first step both ways of logging in are the same code, so logout, expiry, roles, CORS and logging all behave the same.
+
+### Backend
+
+| File | Change |
+| --- | --- |
+| `pom.xml` | `google-api-client` 2.9.4 (the lab says 2.9.2; this is the current release) |
+| `dto/GoogleAuthRequest` | `credential`, required, at most 4096 characters |
+| `service/GoogleLoginService` | verifies the ID token and returns `{email, name}` (details below) |
+| `entity/User` | new `provider` field: `LOCAL` or `GOOGLE`. Rows from before Lab 9 have none, which means `LOCAL` (Hibernate adds the column by itself; tested on a database that already had users) |
+| `UserService.findOrCreateGoogleUser` | the user whose username is the verified e-mail address; created on the first login |
+| `AuthenticationController` | `POST /api/auth/google`; login and Google login share one helper, so the cookie is identical |
+| `SecurityConfig`, `JwtCookieAuthFilter` | `POST /api/auth/google` is public and ignores a stale cookie |
+| `application.properties`, `.env` | `google.clientId=${GOOGLE_CLIENT_ID:}` and `google.allowed-domain=${GOOGLE_ALLOWED_DOMAIN:}`, both optional |
+
+**What Google's library checks** (signature against Google's keys, issuer, **audience = our client id**, so a token made for another app is refused, and expiry),
+**and what this project adds on top:**
+- The e-mail must be **verified by Google** (`email_verified`). An unverified address is only a claim.
+- Optional domain restriction on the server (`GOOGLE_ALLOWED_DOMAIN`): needs the `hd` claim to match and the address to end with that domain.
+- The e-mail is lower-cased, so one address is one account.
+- Every refusal is the same `401 Invalid Google login`, whatever the reason; the real reason goes to the log (`Failed login attempt [Google]: ...`), never the token.
+- Google not reachable (its keys cannot be downloaded) is a `503`, not a wrong login, and password login keeps working.
+
+**Problems in the lab's code that were fixed:**
+
+| Lab code | Problem | Here |
+| --- | --- | --- |
+| Google users get the password `"NO_PASSWORD"` | anyone could log in as **any** Google user through the normal password login, with that password | a random 256-bit password that nobody knows (tested: `NO_PASSWORD` and other guesses fail) |
+| `findByUsername(email)`, any provider | someone could sign up with another person's e-mail address as a username and a password they know; when the real owner later used Google they would land in the attacker's account | signup no longer allows `@` in usernames, **and** a Google login refuses an existing account that is not a Google account |
+| e-mail used without `email_verified` | an unverified address could become an identity | must be verified |
+| a new `GoogleIdTokenVerifier` for every request | downloads Google's public keys on every login | built once and reused |
+| `throws Exception`; failures become 500 | an unreachable Google looks like a server bug; odd tokens may leak errors | 401 for bad tokens, 503 for Google being unavailable |
+| cookie built a second time with a fixed 1 hour | can drift from the token lifetime | the same helper as the password login |
+| `console.log("Google Response:", response)` in the frontend | writes the ID token (a credential) to the console | not logged |
+| button set up in `useEffect` only if `window.google` already exists | the Google script is `async`, so on a normal page load it often is not ready and **no button appears** | waits for the script's `load` event; never two buttons |
+
+Not done, and why: the lab's `npm install google-one-tap` is skipped, because nothing imports it (the button uses the script from `index.html`).
+**Known limit:** the Google ID token has no `nonce` check, so a token stolen from the browser could be replayed to this API during its own short lifetime (about an hour).
+Binding the login to a one-time nonce from the server (the `nonce` option of Google Identity Services) would close that.
+
+### Frontend
+
+`index.html` loads the Google script; `components/GoogleLoginButton.jsx` renders the button and posts the credential to `/api/auth/google`; `pages/Login.jsx` shows it under the password form.
+After a Google login `Restaurant.jsx` greets you with your e-mail address, as in the lab. The Register page now tells you that usernames cannot contain `@`.
+
+### What was tested
+
+- **Unit tests** (`GoogleLoginServiceTest`, 11): verified e-mail required, missing/oversized/odd e-mail, library rejection, verification error, garbage input (Google not even asked), Google unreachable, switched off, domain restriction.
+- **Integration tests** (`GoogleLoginFlowTest`, 12, Google's verification replaced by a stand-in): account created with provider `GOOGLE` and an Argon2 hash, the same cookie as the password login, `/me` and the API work with it, second login reuses the account, admin role, `NO_PASSWORD` login refused, different random passwords, an existing password account is not taken over, signup cannot use an e-mail as a username, 401 / 503 / 400 cases. Total: 45 tests with the earlier ones.
+- **Live, against the real server and Google's real public keys:** forged tokens (signed with my own key but claiming to be Google, also expired, `alg: none`, garbage, truncated) are all refused with `401`, no cookie, no account; not configured gives `503` while password signup/login still work; Google unreachable (JVM proxy to a dead port) gives `503`.
+- **Browser:** the login page shows exactly one Google button (the iframe from accounts.google.com) with no console errors, and the "not configured" note without a client id. The Lab 4, 6 and 7 scripts still pass (46 + 47 + 27 checks).
+- **Not tested:** an actual Google sign-in (consent screen, real token from Google). After you add your client id, try it and check the backend log for `... has successfully logged in ... using [GOOGLE]`.
 
 ## Restaurant endpoints
 

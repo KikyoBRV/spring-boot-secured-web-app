@@ -9,6 +9,7 @@ import jakarta.persistence.EntityExistsException;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import ku.restaurant.security.RevokedJwtException;
+import ku.restaurant.service.GoogleLoginUnavailableException;
 import ku.restaurant.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -209,6 +210,19 @@ public class GlobalExceptionHandler {
         };
         logger.warn("{} ({}) ({})", message, LogSanitizer.clean(ex.getMessage()), where(request));
         return new ResponseEntity<>(message, HttpStatus.UNAUTHORIZED);
+    }
+
+    // Google login is switched off, or Google's servers could not be reached (ASVS 16.5.2:
+    // an external service failing must not break the rest of the application). Password login
+    // keeps working. The message is one of our own fixed texts.
+    @ExceptionHandler(GoogleLoginUnavailableException.class)
+    public ResponseEntity<String> handleGoogleLoginUnavailable(
+            GoogleLoginUnavailableException ex, HttpServletRequest request) {
+        if (ex.getCause() == null)
+            logger.warn("{} ({})", ex.getMessage(), where(request));
+        else
+            logger.error("{} ({})", ex.getMessage(), where(request), ex);
+        return new ResponseEntity<>(ex.getMessage(), HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     // ---------- Last resort (OWASP ASVS 16.5.4) ----------

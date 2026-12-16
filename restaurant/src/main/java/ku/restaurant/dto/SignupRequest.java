@@ -8,6 +8,11 @@ public class SignupRequest {
 
     @NotBlank(message = "Username is mandatory")
     @Size(min = 4, max = 50, message = "Username must be between 4 and 50 characters in length")
+    // No "@": a Google login uses the e-mail address as the username (Lab 9). If anybody could
+    // sign up with someone else's e-mail address as a username, they could take that name before
+    // the real owner logs in with Google. This also keeps line breaks and other odd characters out.
+    @Pattern(regexp = "^[A-Za-z0-9._-]+$",
+             message = "Username can only contain letters, digits, dots, underscores and hyphens")
     private String username;
 
     // OWASP ASVS 6.2.1: at least 8 characters. The upper limit stops

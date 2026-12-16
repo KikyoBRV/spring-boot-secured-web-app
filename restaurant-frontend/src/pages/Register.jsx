@@ -52,6 +52,8 @@ export default function Register() {
           type="text"
           placeholder="Username (at least 4 characters)"
           autoComplete="username"
+          pattern="[A-Za-z0-9._\-]+"
+          title="Letters, digits, dots, underscores and hyphens only (no @)"
           minLength={4}
           maxLength={50}
           value={username}

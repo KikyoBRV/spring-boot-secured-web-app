@@ -14,5 +14,6 @@ npm run build
 - The port is fixed at 3001 because the API only allows that origin (`app.cors.allowed-origins`).
 - The login token lives in an HttpOnly cookie that this code cannot read. `src/api/axios.js` sends it with `withCredentials: true`.
 - To point at another API address, copy `.env.example` to `.env.local` and change `VITE_API_URL`.
+- For "Continue with Google" (Lab 9) put your Google client id in `.env.local` as `VITE_GOOGLE_CLIENT_ID` (the same value as `GOOGLE_CLIENT_ID` in the backend `.env`). Without it the button is replaced by a note.
 
-Pages: `/login`, `/register`, `/restaurant` (list, paging, logout), `/restaurant/add` (admins only).
+Pages: `/login` (password form and Google button), `/register`, `/restaurant` (list, paging, logout), `/restaurant/add` (admins only).

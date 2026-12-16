@@ -101,6 +101,16 @@ th {
   color: #c92a2a;
 }
 
+.muted {
+  color: #6b7280;
+  font-size: 0.9rem;
+}
+
+h2 {
+  font-size: 1.15rem;
+  margin: 1.5rem 0 0.5rem;
+}
+
 .notice {
   color: #2b8a3e;
 }

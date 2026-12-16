@@ -3,11 +3,14 @@ package ku.restaurant.controller;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import ku.restaurant.dto.GoogleAuthRequest;
 import ku.restaurant.dto.LoginRequest;
 import ku.restaurant.dto.SignupRequest;
 import ku.restaurant.dto.UserInfoResponse;
 import ku.restaurant.security.AuthCookies;
+import ku.restaurant.entity.User;
 import ku.restaurant.security.JwtUtil;
+import ku.restaurant.service.GoogleLoginService;
 import ku.restaurant.service.UserService;
 import ku.restaurant.util.AuthorityLog;
 import ku.restaurant.util.LogSanitizer;
@@ -27,6 +30,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -38,14 +43,17 @@ public class AuthenticationController {
     private UserService userService;
     private AuthenticationManager authenticationManager;
     private JwtUtil jwtUtils;
+    private GoogleLoginService googleLoginService;
 
     @Autowired
     public AuthenticationController(UserService userService,
                                     AuthenticationManager authenticationManager,
-                                    JwtUtil jwtUtils) {
+                                    JwtUtil jwtUtils,
+                                    GoogleLoginService googleLoginService) {
         this.userService = userService;
         this.authenticationManager = authenticationManager;
         this.jwtUtils = jwtUtils;
+        this.googleLoginService = googleLoginService;
     }
 
     // A wrong username or password makes authenticate() throw
@@ -65,14 +73,35 @@ public class AuthenticationController {
         UserDetails userDetails =
                         (UserDetails) authentication.getPrincipal();
 
-        String token = jwtUtils.generateToken(userDetails.getUsername());
+        return loggedIn(userDetails.getUsername(), "Successfully logged in");
+    }
 
-        // The cookie lives exactly as long as the token
+    // Lab 9: log in with Google. The frontend sends the ID token ("credential") that Google gave
+    // it. We verify it, find (or, the first time, create) the user whose username is the verified
+    // e-mail address, and then do exactly what the normal login does: our OWN JWT in the same
+    // HttpOnly cookie. So the Google token is never stored in the browser, and both ways of
+    // logging in are handled by the same code from here on.
+    @PostMapping("/google")
+    public ResponseEntity<?> loginWithGoogle(@Valid @RequestBody GoogleAuthRequest request) {
+
+        GoogleLoginService.GoogleIdentity identity = googleLoginService.verify(request.getCredential());
+        User user = userService.findOrCreateGoogleUser(identity.email(), identity.name());
+
+        // Spring only logs the password login by itself (AuthenticationEventListener); log this one too
+        logger.info("{} has successfully logged in at {} with roles {} using [GOOGLE]",
+                    LogSanitizer.clean(user.getUsername()), Instant.now(), List.of(user.getRole()));
+
+        return loggedIn(user.getUsername(), "Successfully logged in using Google");
+    }
+
+    // The token goes into the cookie (never into the body). The cookie lives exactly as long as the token.
+    private ResponseEntity<?> loggedIn(String username, String message) {
+        String token = jwtUtils.generateToken(username);
         String cookie = AuthCookies.create(token, Duration.ofMillis(jwtUtils.getExpirationMs()));
 
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie)
-                .body(Map.of("message", "Successfully logged in"));
+                .body(Map.of("message", message));
     }
 
     // A taken username makes createUser() throw EntityExistsException,

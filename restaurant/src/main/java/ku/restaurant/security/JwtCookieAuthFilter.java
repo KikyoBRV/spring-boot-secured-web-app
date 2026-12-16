@@ -32,10 +32,11 @@ public class JwtCookieAuthFilter extends OncePerRequestFilter {
 
     // Requests that must work WITHOUT a valid login, so an old or broken cookie must not get
     // in the way: signing up, logging in, and logging out (which has to be able to clear a
-    // stale cookie). Matched the same way Spring Security matches the rules in SecurityConfig.
+    // stale cookie), and logging in with Google. Matched the same way Spring Security matches the rules in SecurityConfig.
     private static final RequestMatcher NO_TOKEN_REQUESTS = RequestMatchers.anyOf(
             pathPattern(HttpMethod.POST, "/api/auth/login"),
             pathPattern(HttpMethod.POST, "/api/auth/signup"),
+            pathPattern(HttpMethod.POST, "/api/auth/google"),
             pathPattern(HttpMethod.POST, "/api/auth/logout"));
 
     @Autowired

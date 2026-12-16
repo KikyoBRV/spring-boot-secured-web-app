@@ -111,7 +111,7 @@ public class SecurityConfig {
                     // /api/auth later is protected until someone decides otherwise.
                     // Logout is public so a stale or expired cookie can still be cleared.
                     .requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login",
-                                     "/api/auth/logout").permitAll()
+                                     "/api/auth/google", "/api/auth/logout").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
 
                     // Role-based endpoints (RBAC):

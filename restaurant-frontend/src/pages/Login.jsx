@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import api from "../api/axios";
 import { errorMessage } from "../api/errors";
+import GoogleLoginButton from "../components/GoogleLoginButton";
 
 export default function Login() {
   const [username, setUsername] = useState("");
@@ -63,6 +64,9 @@ export default function Login() {
 
         {error && <div className="error" role="alert">{error}</div>}
       </form>
+
+      <h2>Google Login</h2>
+      <GoogleLoginButton />
 
       <p>
         No account yet? <Link to="/register">Register here</Link>
