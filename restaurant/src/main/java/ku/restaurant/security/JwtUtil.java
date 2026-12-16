@@ -1,12 +1,8 @@
 package ku.restaurant.security;
 
-import io.jsonwebtoken.ExpiredJwtException;
-import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.MalformedJwtException;
-import io.jsonwebtoken.UnsupportedJwtException;
 import io.jsonwebtoken.security.Keys;
-import io.jsonwebtoken.security.SignatureException;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -53,27 +49,22 @@ public class JwtUtil {
                 .getPayload().getSubject();
     }
 
-    // Validate JWT token
+    /**
+     * Validate JWT token.
+     *
+     * Returns true when the token is valid. Otherwise it throws a JwtException
+     * (ExpiredJwtException, SignatureException, MalformedJwtException,
+     * UnsupportedJwtException, ...). There are deliberately no catch clauses
+     * here: JwtAuthFilter hands the exception to GlobalExceptionHandler, which
+     * logs the details and chooses the HTTP response in one single place.
+     */
     public boolean validateJwtToken(String token) {
-        try {
-            Jwts.parser()
-                    .verifyWith(key).build()
-                    .parseSignedClaims(token);
-            return true;
-        } catch (SignatureException e) {
-            System.out.println("Invalid JWT signature: " + e.getMessage());
-        } catch (MalformedJwtException e) {
-            System.out.println("Invalid JWT token: " + e.getMessage());
-        } catch (ExpiredJwtException e) {
-            System.out.println("JWT token is expired: " + e.getMessage());
-        } catch (UnsupportedJwtException e) {
-            System.out.println("JWT token is unsupported: " + e.getMessage());
-        } catch (IllegalArgumentException e) {
-            System.out.println("JWT claims string is empty: " + e.getMessage());
-        } catch (JwtException e) {
-            // any other problem reported by jjwt
-            System.out.println("JWT token is invalid: " + e.getMessage());
-        }
-        return false;
+        if (token == null || token.isBlank())
+            throw new MalformedJwtException("JWT string is empty");
+
+        Jwts.parser()
+                .verifyWith(key).build()
+                .parseSignedClaims(token);
+        return true;
     }
 }

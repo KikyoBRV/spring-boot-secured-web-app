@@ -19,10 +19,13 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private UnauthorizedEntryPointJwt unauthorizedHandler;
+    private AccessDeniedHandlerJwt accessDeniedHandler;
 
     @Autowired
-    public SecurityConfig(UnauthorizedEntryPointJwt unauthorizedHandler) {
+    public SecurityConfig(UnauthorizedEntryPointJwt unauthorizedHandler,
+                          AccessDeniedHandlerJwt accessDeniedHandler) {
         this.unauthorizedHandler = unauthorizedHandler;
+        this.accessDeniedHandler = accessDeniedHandler;
     }
 
     @Bean
@@ -48,9 +51,12 @@ public class SecurityConfig {
                 sessionMnt.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
             )
 
-            // Set unauthorized requests exception handler
+            // Not logged in -> 401, logged in but not allowed -> 403
+            // (both answered through GlobalExceptionHandler)
             .exceptionHandling(exceptionHandling ->
-                exceptionHandling.authenticationEntryPoint(unauthorizedHandler)
+                exceptionHandling
+                    .authenticationEntryPoint(unauthorizedHandler)
+                    .accessDeniedHandler(accessDeniedHandler)
             )
 
             // Set permissions on endpoints
@@ -68,6 +74,9 @@ public class SecurityConfig {
                     .requestMatchers(HttpMethod.POST, "/api/restaurants/**").hasAuthority("ROLE_ADMIN")
                     .requestMatchers(HttpMethod.PUT, "/api/restaurants/**").hasAuthority("ROLE_ADMIN")
                     .requestMatchers(HttpMethod.DELETE, "/api/restaurants/**").hasAuthority("ROLE_ADMIN")
+                    // any other method on these URLs (PATCH, ...) is admin-only too,
+                    // so a method added later is never open to normal users by accident
+                    .requestMatchers("/api/restaurants/**").hasAuthority("ROLE_ADMIN")
                     .requestMatchers("/admin/**").hasAuthority("ROLE_ADMIN")
 
                     // All other endpoints require authentication

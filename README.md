@@ -17,7 +17,7 @@ Google OAuth login.
 - [x] Lab 1 - Spring Web API with Spring Data (JPA)
 - [x] Lab 2 - Spring API Authentication with JWT
 - [x] Lab 3 - Authorization (Spring profiles, PostgreSQL, role-based access control)
-- [ ] Lab 4 - Input Validation, Error Handling
+- [x] Lab 4 - Input Validation, Error Handling
 - [ ] Lab 5 - Logging
 - [ ] Lab 6 - Pagination
 - [ ] Lab 7 - Database Encryption
@@ -113,7 +113,8 @@ on every request, so a role change takes effect immediately.
 | `/admin/**` | denied | allowed |
 | anything else | needs login | needs login |
 
-A denied request is answered with `401`, as in the lab.
+A request without a valid login is answered with `401`; a logged-in user whose role is not
+allowed gets `403` (see Lab 4).
 
 Signup only ever creates `ROLE_USER`. To make an admin, change the role directly in the database:
 
@@ -125,6 +126,54 @@ docker exec -it postgres_restaurant psql -U manager -d postgres \
 
 On the `test` profile, run `UPDATE USER_INFO SET ROLE = 'ROLE_ADMIN' WHERE USERNAME = 'boss'` in the H2 console instead.
 
+## Lab 4: input validation and error handling
+
+**Validation (server side, OWASP ASVS 2.2).** Every request body is checked with Bean Validation
+(`@Valid` in the controllers, constraints in the DTOs):
+
+| DTO | Rules |
+| --- | --- |
+| `SignupRequest` | `username` 4-50 chars, `password` 8-128 chars (ASVS 6.2.1), `name` letters only |
+| `LoginRequest` | `username` and `password` not blank (no minimum length, so a login form does not reveal the password rules) |
+| `RestaurantRequest` | `name` and `location` not blank (max 255), `rating` between 1 and 5, `id` mandatory on `PUT` only |
+
+A bad request gets `400` with one message per field, for example
+`{"location":"Location is mandatory","rating":"Rating cannot exceed 5"}`.
+
+**Error handling.** `controller/GlobalExceptionHandler` decides what every error looks like.
+Clients only get short, generic messages; details go to the log, never to the response
+(ASVS 16.5.1). It is also the "last resort" handler (ASVS 16.5.4): anything unexpected becomes
+`500 Internal server error` with no stack trace.
+
+| Situation | Status | Response body |
+| --- | --- | --- |
+| Validation failed | 400 | field -> message map |
+| Malformed JSON, or an id that is not a UUID | 400 | `Malformed JSON request` / `Invalid value for parameter 'id'` |
+| Duplicate username or restaurant name (`EntityExistsException`) | 400 | `Error: Username is already taken!` / `Restaurant name already exists` |
+| Wrong username or password (`BadCredentialsException`) | 401 | `Bad credentials` (same for both cases) |
+| No token, bad token, unknown user in a token | 401 | `Unauthorized`, or `Invalid JWT token` / `Invalid JWT signature` / `JWT token is expired` / `JWT token is unsupported` |
+| Logged in but role not allowed | 403 | `Access denied` |
+| Restaurant not found (`EntityNotFoundException`) | 404 | `Restaurant not found` |
+| Wrong HTTP method / unknown path | 405 / 404 | `Method Not Allowed` / `Not Found` |
+| Anything unexpected | 500 | `Internal server error` |
+
+How the JWT errors reach the handler: `JwtUtil.validateJwtToken` no longer catches anything.
+`JwtAuthFilter` runs before Spring MVC, so it passes the exception to Spring's
+`HandlerExceptionResolver`, which calls the matching method in `GlobalExceptionHandler`. The
+`401` entry point (`UnauthorizedEntryPointJwt`) and the new `403` handler
+(`AccessDeniedHandlerJwt`) use the same route, so all error responses come from one class.
+
+Other changes in this lab:
+- `UserService.createUser` throws `EntityExistsException` for a taken username, so
+  `AuthenticationController` no longer has its own `if` (homework 1).
+- Restaurant `name` is unique (`@Column(unique = true)`), with `existsByName` and an `Optional`
+  `findByName`; `RestaurantService` uses `orElseThrow` instead of `.get()`, so an unknown id is a
+  clean `404` instead of a `500`.
+- `JwtAuthFilter` skips `/api/auth/**`, so an old or broken token in the header can never stop someone from logging in.
+- Access denied is now a real `403`. (In Lab 3 it showed up as `401`, because the container's error
+  page is requested without the login. The lab's screenshots show 401; 403 is the correct code.)
+- Any other method on `/api/restaurants/**` is admin-only, so a method added later is not open to normal users by accident.
+
 ## Restaurant endpoints
 
 Base path: `/api`. All of these need a Bearer token. Ids are UUIDs.
@@ -132,7 +181,7 @@ Base path: `/api`. All of these need a Bearer token. Ids are UUIDs.
 | Method | Path | Role | Description |
 | --- | --- | --- | --- |
 | GET | `/api/restaurants` | user, admin | List all restaurants |
-| POST | `/api/restaurants` | admin | Create a restaurant (JSON body: `name`, `rating`, `location`) |
+| POST | `/api/restaurants` | admin | Create a restaurant (JSON body: `name` (unique), `rating` 1-5, `location`) |
 | GET | `/api/restaurants/{id}` | user, admin | Get one restaurant by id |
 | PUT | `/api/restaurants` | admin | Update a restaurant (JSON body includes `id`) |
 | DELETE | `/api/restaurants/{id}` | admin | Delete a restaurant |

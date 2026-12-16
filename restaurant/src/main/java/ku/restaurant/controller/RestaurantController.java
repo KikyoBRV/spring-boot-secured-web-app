@@ -1,9 +1,12 @@
 package ku.restaurant.controller;
 
+import jakarta.validation.Valid;
+import ku.restaurant.dto.OnUpdate;
 import ku.restaurant.dto.RestaurantRequest;
 import ku.restaurant.entity.Restaurant;
 import ku.restaurant.service.RestaurantService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -26,7 +29,7 @@ public class RestaurantController {
     }
 
     @PostMapping("/restaurants")
-    public Restaurant create(@RequestBody RestaurantRequest restaurant) {
+    public Restaurant create(@Valid @RequestBody RestaurantRequest restaurant) {
         return service.create(restaurant);
     }
 
@@ -35,8 +38,9 @@ public class RestaurantController {
         return service.getRestaurantById(id);
     }
 
+    // On update the id is mandatory too (validation group OnUpdate)
     @PutMapping("/restaurants")
-    public Restaurant update(@RequestBody RestaurantRequest restaurant) {
+    public Restaurant update(@Validated(OnUpdate.class) @RequestBody RestaurantRequest restaurant) {
         return service.update(restaurant);
     }
 
