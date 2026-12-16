@@ -5,24 +5,26 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 public class Restaurant {
 
+    // UUID instead of an auto-increment integer, so ids are not predictable
     @Id
     @GeneratedValue
-    private int id;
+    private UUID id;
 
     private String name;
     private double rating;
     private String location;
     private Instant createdAt;
 
-    public int getId() {
+    public UUID getId() {
         return id;
     }
 
-    public void setId(int id) {
+    public void setId(UUID id) {
         this.id = id;
     }
 

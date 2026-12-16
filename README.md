@@ -15,7 +15,7 @@ Google OAuth login.
 ## Progress
 
 - [x] Lab 1 - Spring Web API with Spring Data (JPA)
-- [ ] Lab 2 - Spring API Authentication with JWT
+- [x] Lab 2 - Spring API Authentication with JWT
 - [ ] Lab 3 - Authorization
 - [ ] Lab 4 - Input Validation, Error Handling
 - [ ] Lab 5 - Logging
@@ -31,17 +31,47 @@ Requires JDK 25. Maven is not needed; the Maven wrapper (`mvnw`) downloads it.
 ```bash
 cd restaurant
 cp src/main/resources/.env.example src/main/resources/.env   # first time only
-./mvnw spring-boot:run
 ```
 
 The `.env` file holds private configuration and is git-ignored, so it must be
-created from `.env.example` after cloning.
+created from `.env.example` after cloning. Then set `JWT_SECRET` in it to a
+secret of your own (the app refuses to start without one of at least 256 bits):
+
+```bash
+openssl rand -hex 32     # paste the output after JWT_SECRET=
+./mvnw spring-boot:run
+```
 
 The API runs on <http://localhost:8090>.
 
-## Lab 1 endpoints
+## Lab 2: authentication with JWT
 
-Base path: `/api`
+Everything except `/api/auth/**` requires a valid JWT in the
+`Authorization: Bearer <token>` header. Requests without one get `401`.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/auth/signup` | Register (JSON body: `name`, `username`, `password`). New users get `ROLE_USER` |
+| POST | `/api/auth/login` | Log in (JSON body: `username`, `password`); the response body is the JWT (valid 1 hour) |
+
+```bash
+curl -X POST localhost:8090/api/auth/signup -H 'Content-Type: application/json' \
+  -d '{"name":"Jenny Smith","username":"jenny","password":"pr3tty"}'
+TOKEN=$(curl -s -X POST localhost:8090/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"jenny","password":"pr3tty"}')
+curl -H "Authorization: Bearer $TOKEN" localhost:8090/api/restaurants
+```
+
+Security notes:
+- Passwords are stored as Argon2id hashes (19 MiB memory, 2 iterations, 1 lane).
+- Restaurant ids are random UUIDs, not guessable integers.
+- Requests use DTOs (`RestaurantRequest`, `SignupRequest`, `LoginRequest`), so a client cannot set
+  fields such as `id` or `createdAt` itself (mass assignment).
+- Tokens are signed with HS256; bad, tampered, expired and unsigned (`alg: none`) tokens are rejected with `401`.
+
+## Restaurant endpoints (Lab 1, now protected)
+
+Base path: `/api`. All of these need a Bearer token. Ids are UUIDs.
 
 | Method | Path | Description |
 | --- | --- | --- |
