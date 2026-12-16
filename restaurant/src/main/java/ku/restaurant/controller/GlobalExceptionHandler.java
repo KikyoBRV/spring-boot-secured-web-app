@@ -8,6 +8,7 @@ import io.jsonwebtoken.security.SignatureException;
 import jakarta.persistence.EntityExistsException;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
+import ku.restaurant.security.RevokedJwtException;
 import ku.restaurant.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -192,7 +193,7 @@ public class GlobalExceptionHandler {
         return new ResponseEntity<>("Access denied", HttpStatus.FORBIDDEN);
     }
 
-    // Thrown by JwtUtil / JwtAuthFilter. The client gets a short fixed message;
+    // Thrown by JwtUtil / JwtCookieAuthFilter. The client gets a short fixed message;
     // jjwt's own (more detailed) message is only written to the log.
     // (The token itself is never logged: ASVS 16.2.5.)
     @ExceptionHandler(JwtException.class)
@@ -200,6 +201,7 @@ public class GlobalExceptionHandler {
                                                       HttpServletRequest request) {
         String message = switch (ex) {
             case ExpiredJwtException _ -> "JWT token is expired";
+            case RevokedJwtException _ -> "JWT token is no longer valid";
             case SignatureException _ -> "Invalid JWT signature";
             case MalformedJwtException _ -> "Invalid JWT token";
             case UnsupportedJwtException _ -> "JWT token is unsupported";

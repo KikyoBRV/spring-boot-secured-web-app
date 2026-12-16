@@ -1,6 +1,7 @@
 package ku.restaurant.security;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -13,6 +14,7 @@ import org.springframework.security.authorization.event.AuthorizationDeniedEvent
 import org.springframework.security.authorization.event.AuthorizationGrantedEvent;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -20,11 +22,17 @@ import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 
 import java.util.function.Supplier;
 
 @Configuration
 public class SecurityConfig {
+
+    // Name of the login cookie. It lives here so every class that needs it (the filter,
+    // login, logout) uses the same constant. "__Host-" makes the browser enforce
+    // Secure + Path=/ + no Domain on it (see AuthCookies).
+    public static final String AUTH_COOKIE_NAME = "__Host-token";
 
     private UnauthorizedEntryPointJwt unauthorizedHandler;
     private AccessDeniedHandlerJwt accessDeniedHandler;
@@ -36,9 +44,16 @@ public class SecurityConfig {
         this.accessDeniedHandler = accessDeniedHandler;
     }
 
+    // Spring Boot would also add every Filter bean to the web server's own filter chain,
+    // so JwtCookieAuthFilter would run twice and on paths Spring Security does not protect.
+    // It must only run inside the security filter chain (added in securityFilterChain below).
     @Bean
-    public JwtAuthFilter authenticationJwtTokenFilter() {
-        return new JwtAuthFilter();
+    public FilterRegistrationBean<JwtCookieAuthFilter> jwtCookieAuthFilterRegistration(
+            JwtCookieAuthFilter jwtCookieAuthFilter) {
+        FilterRegistrationBean<JwtCookieAuthFilter> registration =
+                new FilterRegistrationBean<>(jwtCookieAuthFilter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     @Bean
@@ -49,10 +64,31 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                   JwtCookieAuthFilter jwtCookieAuthFilter) throws Exception {
         http
-            // Disable CSRF (not needed for stateless JWT)
+            // CORS: only the frontend origin listed in CorsConfig may read responses.
+            // (Spring Security picks up the CorsConfigurationSource bean.)
+            .cors(Customizer.withDefaults())
+
+            // CSRF protection is switched off because there is no server session. The JWT is
+            // now in a cookie, which a browser attaches by itself, so this is only safe because:
+            //  - the cookie is SameSite=Strict (the browser does not send it on requests started
+            //    from another site),
+            //  - the API only accepts JSON bodies (a plain HTML form cannot send those), and
+            //  - CORS only lets the known frontend origin send credentialed requests.
             .csrf(csrf -> csrf.disable())
+
+            // Response headers. Spring Security already adds Cache-Control (no-store),
+            // X-Content-Type-Options, X-Frame-Options: DENY, X-XSS-Protection: 0 and, on HTTPS,
+            // Strict-Transport-Security. Added here: a Content-Security-Policy that allows nothing
+            // (this API only sends JSON), and no Referer header to other sites.
+            .headers(headers -> headers
+                .contentSecurityPolicy(csp ->
+                    csp.policyDirectives("default-src 'none'; frame-ancestors 'none'"))
+                .referrerPolicy(referrer ->
+                    referrer.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
+            )
 
             // Set session management to stateless
             .sessionManagement(sessionMnt ->
@@ -70,8 +106,13 @@ public class SecurityConfig {
             // Set permissions on endpoints
             .authorizeHttpRequests(authorizeRequests ->
                 authorizeRequests
-                    // Our public endpoints
-                    .requestMatchers("/api/auth/**").permitAll()
+                    // Our public endpoints. Listed one by one (and POST only) instead of
+                    // "/api/auth/**", so /api/auth/me needs a login and anything added under
+                    // /api/auth later is protected until someone decides otherwise.
+                    // Logout is public so a stale or expired cookie can still be cleared.
+                    .requestMatchers(HttpMethod.POST, "/api/auth/signup", "/api/auth/login",
+                                     "/api/auth/logout").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
 
                     // Role-based endpoints (RBAC):
                     // users and admins may read, only admins may change data.
@@ -91,8 +132,8 @@ public class SecurityConfig {
                     .anyRequest().authenticated()
             );
 
-        // Add the JWT Token filter
-        http.addFilterBefore(authenticationJwtTokenFilter(),
+        // Add the JWT cookie filter (Lab 8: replaces the Bearer-header filter)
+        http.addFilterBefore(jwtCookieAuthFilter,
                              UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }

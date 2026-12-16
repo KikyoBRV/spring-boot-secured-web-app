@@ -40,3 +40,8 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# TLS certificate for HTTPS (Lab 8). Generated per machine with mkcert, never commit it.
+src/main/resources/keystore.p12
+*.p12
+*.pem

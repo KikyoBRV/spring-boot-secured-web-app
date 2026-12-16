@@ -7,19 +7,36 @@ import jakarta.servlet.http.HttpServletResponse;
 import ku.restaurant.service.CustomUserDetailsService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatchers;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
 import java.io.IOException;
 
+import static org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher.pathPattern;
+
+/**
+ * Lab 8: the same JWT check as before, but the token is taken from the HttpOnly login
+ * cookie instead of an "Authorization: Bearer" header (a browser's JavaScript can no longer
+ * see the token, so the browser attaches it by itself).
+ */
 @Component
-public class JwtAuthFilter extends OncePerRequestFilter {
+public class JwtCookieAuthFilter extends OncePerRequestFilter {
+
+    // Requests that must work WITHOUT a valid login, so an old or broken cookie must not get
+    // in the way: signing up, logging in, and logging out (which has to be able to clear a
+    // stale cookie). Matched the same way Spring Security matches the rules in SecurityConfig.
+    private static final RequestMatcher NO_TOKEN_REQUESTS = RequestMatchers.anyOf(
+            pathPattern(HttpMethod.POST, "/api/auth/login"),
+            pathPattern(HttpMethod.POST, "/api/auth/signup"),
+            pathPattern(HttpMethod.POST, "/api/auth/logout"));
 
     @Autowired
     private JwtUtil jwtUtils;
@@ -34,11 +51,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Qualifier("handlerExceptionResolver")
     private HandlerExceptionResolver exceptionResolver;
 
-    // Public endpoints (signup, login) never need a token, so an old or broken
-    // Authorization header must not stop a user from logging in again.
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return request.getServletPath().startsWith("/api/auth/");
+        // CORS preflight requests never carry cookies; they are answered by the CORS filter
+        return HttpMethod.OPTIONS.matches(request.getMethod())
+               || NO_TOKEN_REQUESTS.matches(request);
     }
 
     @Override
@@ -49,18 +66,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
 
         try {
-            String jwt = null;
+            String token = AuthCookies.readToken(request);
 
-            // Get authorization header and validate
-            final String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+            // validateJwtToken throws a JwtException when the token is not valid
+            if (token != null && jwtUtils.validateJwtToken(token)) {
 
-            if (authHeader != null && authHeader.startsWith("Bearer "))
-                jwt = authHeader.substring(7);
-
-            // Get jwt token and validate (throws a JwtException if it is not valid)
-            if (jwt != null && jwtUtils.validateJwtToken(jwt)) {
-
-                String username = jwtUtils.getUsernameFromToken(jwt);
+                String username = jwtUtils.getUsernameFromToken(token);
                 UserDetails userDetails = userDetailsService.loadUserByUsername(username);
                 UsernamePasswordAuthenticationToken auth =
                         new UsernamePasswordAuthenticationToken(
@@ -75,14 +86,14 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                                      .setAuthentication(auth);
             }
         } catch (Exception e) {
-            // Invalid / expired / tampered token, or a user that no longer exists:
+            // Invalid / expired / revoked token, or a user that no longer exists:
             // GlobalExceptionHandler writes the 401 response. Do not continue the chain.
             SecurityContextHolder.clearContext();
             exceptionResolver.resolveException(request, response, null, e);
             return;
         }
 
-        // No token at all, or a valid one: carry on. Requests that still have no
+        // No cookie at all, or a valid one: carry on. Requests that still have no
         // authentication are rejected with 401 further down the chain.
         filterChain.doFilter(request, response);
     }

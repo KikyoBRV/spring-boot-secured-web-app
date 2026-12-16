@@ -9,8 +9,8 @@ Google OAuth login.
 
 | Folder | What it is | Labs |
 | --- | --- | --- |
-| `restaurant/` | Spring Boot backend API (Maven, Java 25) | 1-7, 9 |
-| `restaurant-frontend/` | React + Vite frontend (added later) | 8-9 |
+| `restaurant/` | Spring Boot backend API (Maven, Java 25) | 1-7, 8 (backend part), 9 |
+| `restaurant-frontend/` | React + Vite frontend | 8-9 |
 
 ## Progress
 
@@ -21,7 +21,7 @@ Google OAuth login.
 - [x] Lab 5 - Logging
 - [x] Lab 6 - Pagination
 - [x] Lab 7 - Database Encryption
-- [ ] Lab 8 - Frontend
+- [x] Lab 8 - Frontend (cookie-based login, HTTPS, React app)
 - [ ] Lab 9 - Google OAuth Login
 
 ## Running the backend
@@ -47,7 +47,24 @@ openssl rand -hex 32   # use as DB_SECRET, the database column encryption key (L
 
 Run the third command separately from the second: `JWT_SECRET` and `DB_SECRET` must be two different random values.
 
-### 2. Pick a profile
+### 2. Create the HTTPS certificate (Lab 8)
+
+The API only speaks HTTPS (port 8443) and the login cookie is `Secure`, so it needs a certificate your browser trusts.
+Use [mkcert](https://github.com/FiloSottile/mkcert), which makes a local certificate authority just for your machine:
+
+```bash
+brew install mkcert nss     # macOS. Windows/Linux: see the mkcert page
+mkcert -install             # creates the local CA and trusts it (asks for your password, once)
+cd restaurant
+mkcert -pkcs12 localhost    # writes localhost.p12 (its password is mkcert's default: changeit)
+mv localhost.p12 src/main/resources/keystore.p12
+```
+
+`keystore.p12` is private to your machine and is git-ignored, so every clone needs this step. Without it
+the app stops at startup with "Could not load key store". If you give the file another password, put it in `.env` as
+`SSL_KEYSTORE_PASSWORD=...`. `./mvnw test` does not need the certificate.
+
+### 3. Pick a profile
 
 | Profile | Database | When to use |
 | --- | --- | --- |
@@ -72,29 +89,30 @@ Later, `docker start postgres_restaurant` brings the same database (and its data
 SPRING_PROFILES_ACTIVE=test ./mvnw spring-boot:run
 ```
 
-The H2 console is at <http://localhost:8090/h2-console>. Log in with JDBC URL `jdbc:h2:mem:restaurant;CIPHER=AES`,
+The H2 console is at <https://localhost:8443/h2-console>. Log in with JDBC URL `jdbc:h2:mem:restaurant;CIPHER=AES`,
 user `test` and password `filepwd userpwd` (file password, a space, user password; see Lab 7).
 
 `./mvnw test` always uses the `test` profile with a throwaway JWT secret, so it needs neither Docker nor `.env`.
 
-The API runs on <http://localhost:8090>.
+The API runs on <https://localhost:8443> (HTTPS only; there is no plain-HTTP port).
 
 ## Lab 2: authentication with JWT
 
-Everything except `/api/auth/**` requires a valid JWT in the
-`Authorization: Bearer <token>` header. Requests without one get `401`.
+Everything except signup, login and logout requires a valid JWT. In Lab 2 the token travelled in an
+`Authorization: Bearer <token>` header; **since Lab 8 it travels in an HttpOnly cookie** (see Lab 8) and the Bearer header is
+no longer accepted. Requests without a valid login get `401`.
 
 | Method | Path | Description |
 | --- | --- | --- |
 | POST | `/api/auth/signup` | Register (JSON body: `name`, `username`, `password`). New users always get `ROLE_USER` |
-| POST | `/api/auth/login` | Log in (JSON body: `username`, `password`); the response body is the JWT (valid 1 hour) |
+| POST | `/api/auth/login` | Log in (JSON body: `username`, `password`); the JWT (valid 1 hour) is set in an HttpOnly cookie, not returned in the body |
 
 ```bash
-curl -X POST localhost:8090/api/auth/signup -H 'Content-Type: application/json' \
-  -d '{"name":"Jenny Smith","username":"jenny","password":"pr3tty"}'
-TOKEN=$(curl -s -X POST localhost:8090/api/auth/login -H 'Content-Type: application/json' \
-  -d '{"username":"jenny","password":"pr3tty"}')
-curl -H "Authorization: Bearer $TOKEN" localhost:8090/api/restaurants
+curl -X POST https://localhost:8443/api/auth/signup -H 'Content-Type: application/json' \
+  -d '{"name":"Jenny","username":"jenny","password":"pr3ttypr3tty"}'
+curl -c cookies.txt -X POST https://localhost:8443/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"jenny","password":"pr3ttypr3tty"}'        # -c saves the login cookie
+curl -b cookies.txt https://localhost:8443/api/restaurants     # -b sends it back
 ```
 
 Security notes:
@@ -162,7 +180,7 @@ Clients only get short, generic messages; details go to the log, never to the re
 | Anything unexpected | 500 | `Internal server error` |
 
 How the JWT errors reach the handler: `JwtUtil.validateJwtToken` no longer catches anything.
-`JwtAuthFilter` runs before Spring MVC, so it passes the exception to Spring's
+`JwtCookieAuthFilter` (`JwtAuthFilter` before Lab 8) runs before Spring MVC, so it passes the exception to Spring's
 `HandlerExceptionResolver`, which calls the matching method in `GlobalExceptionHandler`. The
 `401` entry point (`UnauthorizedEntryPointJwt`) and the new `403` handler
 (`AccessDeniedHandlerJwt`) use the same route, so all error responses come from one class.
@@ -173,7 +191,7 @@ Other changes in this lab:
 - Restaurant `name` is unique (`@Column(unique = true)`), with `existsByName` and an `Optional`
   `findByName`; `RestaurantService` uses `orElseThrow` instead of `.get()`, so an unknown id is a
   clean `404` instead of a `500`.
-- `JwtAuthFilter` skips `/api/auth/**`, so an old or broken token in the header can never stop someone from logging in.
+- The JWT filter skips signup, login and logout, so an old or broken token can never stop someone from logging in (or logging out).
 - Access denied is now a real `403`. (In Lab 3 it showed up as `401`, because the container's error
   page is requested without the login. The lab's screenshots show 401; 403 is the correct code.)
 - Any other method on `/api/restaurants/**` is admin-only, so a method added later is not open to normal users by accident.
@@ -233,9 +251,9 @@ for an unbounded number of objects. All parameters are optional:
 | `sortBy` | field to sort by (ascending) | `name` | `name`, `rating`, `location`, `createdAt` |
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" "localhost:8090/api/restaurants"                       # page 1
-curl -H "Authorization: Bearer $TOKEN" "localhost:8090/api/restaurants?offset=1&pageSize=10"  # page 2
-curl -H "Authorization: Bearer $TOKEN" "localhost:8090/api/restaurants?sortBy=rating&pageSize=5"
+curl -b cookies.txt "https://localhost:8443/api/restaurants"                       # page 1
+curl -b cookies.txt "https://localhost:8443/api/restaurants?offset=1&pageSize=10"  # page 2
+curl -b cookies.txt "https://localhost:8443/api/restaurants?sortBy=rating&pageSize=5"
 ```
 
 The response is the page DTO shape (`config/JacksonConfig`, `VIA_DTO`):
@@ -327,9 +345,100 @@ Behaviour worth knowing (all tested):
 Tests: `AttributeEncryptorTest` (9 unit tests: round trip, random IV, tamper detection, wrong key, null/empty/Thai text,
 legacy plain text, bad keys). `./mvnw test` supplies throwaway keys, so it still needs no `.env` and no Docker.
 
+## Lab 8: cookie-based login, HTTPS and the React frontend
+
+### Backend
+
+**The login cookie.** `POST /api/auth/login` no longer returns the token. It sets it in a cookie named `__Host-token`
+(`security/AuthCookies`, name constant in `SecurityConfig.AUTH_COOKIE_NAME`) and returns `{"message":"Successfully logged in"}`:
+
+| Attribute | Why (OWASP ASVS 3.3) |
+| --- | --- |
+| `__Host-` name prefix | the browser only accepts it if it is `Secure`, `Path=/` and has **no** `Domain`, so another host cannot set or share it |
+| `HttpOnly` | JavaScript cannot read the token, so a script injected into the page (XSS) cannot steal it |
+| `Secure` | only sent over HTTPS |
+| `SameSite=Strict` | not sent on requests started from another site |
+| `Path=/`, `Max-Age` = token lifetime | the cookie and the token expire together (`jwt.expiration`, 1 hour; the lab hard-codes it) |
+
+`JwtCookieAuthFilter` replaces `JwtAuthFilter`: same checks, but the token comes from the cookie, and errors go through
+`GlobalExceptionHandler` as before. The old `Authorization: Bearer` header is **not accepted any more** (tested).
+
+| Method | Path | Access | Description |
+| --- | --- | --- | --- |
+| POST | `/api/auth/signup` | public | register |
+| POST | `/api/auth/login` | public | log in; sets the cookie |
+| GET | `/api/auth/me` | logged in | `{"username": "...", "role": "ROLE_USER"}`. The browser cannot read the HttpOnly cookie, so the frontend asks the server who is logged in. Includes the **role** (Lab 8 homework) so the frontend can show different menus |
+| POST | `/api/auth/logout` | public | invalidates the token and deletes the cookie. Always succeeds, even with a missing or expired cookie, so a stale cookie can always be cleared |
+
+The public endpoints are now listed one by one (POST only) instead of `/api/auth/**`, so `/me` needs a login and anything added
+under `/api/auth` later is protected by default.
+
+**Logout really invalidates the token.** Each token has an id (`jti`); `JwtUtil` keeps the ids of the tokens that are still allowed in memory,
+and logout removes the id. A copy of an old token is then rejected (`JWT token is no longer valid`, tested). Expired entries are removed on every login,
+so the list cannot grow forever (the lab's version could). Limits: the list is in memory, so **a server restart logs everyone out** (tested: fail closed), and with
+several servers it would have to be shared, for example in Redis.
+
+**HTTPS.** `server.port=8443`, `server.ssl.*` in `application.properties`, certificate from mkcert (see "Running the backend"). There is no
+plain-HTTP port. Checked: TLS 1.2 and 1.3 work, TLS 1.0 and 1.1 are refused, and plain HTTP on the port gets "This combination of host and port requires TLS".
+
+**CORS (`security/CorsConfig`).** The frontend (`https://localhost:3001`) and the API (`https://localhost:8443`) are different origins, so the
+browser only lets the page read API responses if the API allows that origin. The allow-list is the `app.cors.allowed-origins` property: exact
+origins only (the app refuses to start with a `*`), credentials allowed, methods GET/POST/PUT/DELETE, headers `Content-Type` and `Accept`.
+Checked: the known origin gets `Access-Control-Allow-Origin` + `Allow-Credentials`; any other origin (for example the lab's `https://localhost:3002`,
+or `http://` instead of `https://`) gets `403` and the request never reaches the login code. CORS is not a firewall: it only controls what a browser lets a web page
+read. curl and other programs are unaffected, so authentication and authorization still do the real work.
+
+**Security headers (lab part V).** Spring Security already sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`X-XSS-Protection: 0` and, on HTTPS, `Strict-Transport-Security: max-age=31536000 ; includeSubDomains`. Added: `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
+and `Referrer-Policy: no-referrer` (this API only sends JSON). If other `http://localhost` projects start redirecting to https, clear the browser's
+HSTS entry for `localhost`.
+
+**CSRF.** Spring's CSRF protection stays off. With a cookie this is only safe because of `SameSite=Strict`, the JSON-only API (an HTML form cannot send it), and the CORS allow-list.
+If any of these change (for example the frontend moves to another site), add real CSRF tokens.
+
+### Frontend (`restaurant-frontend/`)
+
+React + Vite, created with `npm create vite@latest restaurant-frontend -- --template react` plus `axios`, `react-router-dom` and `vite-plugin-mkcert`
+(`npm audit`: 0 vulnerabilities). The current `create-vite` ships **oxlint** instead of the ESLint named in the lab; `npm run lint` uses it.
+
+```bash
+# the backend must be running first (https://localhost:8443), with the mkcert steps done
+cd restaurant-frontend
+npm install
+npm run dev            # https://localhost:3001  (port is fixed: it must match the backend's CORS setting)
+```
+
+Then open <https://localhost:3001/register>, then <https://localhost:3001/login>. On the first run `vite-plugin-mkcert` reuses the mkcert already on your PATH (the same
+local CA you installed above); if it has to set one up it asks for your password. If Chrome still complains, try Firefox, as the lab suggests.
+
+| Page | Route | What it does |
+| --- | --- | --- |
+| `Login.jsx` | `/login` | `POST /api/auth/login`; shows "Invalid username or password." (the same text whichever was wrong) |
+| `Register.jsx` | `/register` | `POST /api/auth/signup`; shows the server's validation messages (for example "Username is already taken") |
+| `Restaurant.jsx` | `/restaurant` | asks `/api/auth/me` who is logged in, shows "Welcome, name", the paginated list (Lab 6: Previous/Next), Logout |
+| `RestaurantAdd.jsx` | `/restaurant/add` | `POST /api/restaurants`; **admins only** |
+
+`src/api/axios.js` sets `baseURL` (`https://localhost:8443`, or `VITE_API_URL`) and `withCredentials: true`, so the browser sends the cookie. Nothing in the frontend ever sees the token
+(`document.cookie` is empty and nothing is in localStorage, checked in the browser).
+
+**Role-based menu (homework).** `/me` returns the role; `Restaurant.jsx` shows the "Add restaurant" link only to `ROLE_ADMIN`, and `RestaurantAdd.jsx` sends other users back to the list.
+This is only for the screen: the server refuses `POST /api/restaurants` for everyone who is not an admin (a normal user gets `403`).
+Because the lab says "add ROLE_USER to POST /api/restaurants or use Postman" for testing, note that this project does **not** loosen that rule; make an admin as described in Lab 3 and use the
+Add page, or Postman.
+
+### What was tested
+
+- `./mvnw test`: 22 tests, including `AuthCookieFlowTest` (cookie attributes, `/me`, role from the database, logout and token revocation, Bearer refused, CORS allowed/refused, security headers).
+- Against the real server over HTTPS (throwaway self-signed certificate, curl with a cookie jar): 52 checks (cookie attributes in `Set-Cookie` and in the jar, `/me`, logout, replay of an old token,
+  CORS, headers, TLS versions, no token in the log) and a server restart (old cookies refused).
+- The earlier labs' scripts, adapted to the cookie (Labs 4, 5, 6 and 7: 46 + 47 + 27 checks and the Lab 5 log run): unchanged results.
+- In a real browser (temporary plain-HTTP localhost setup, because a certificate was not trusted yet): redirect to login, login, wrong password, paging, role-based menu, add restaurant
+  (duplicate rejected, valid added), register (duplicate rejected), logout, expiry after the token lifetime (lab step 22) and the CORS misconfiguration (lab step 20: the console shows "blocked by CORS policy").
+- Not tested: the final HTTPS-in-the-browser run with your own mkcert certificates (that needs the trust step on your machine).
+
 ## Restaurant endpoints
 
-Base path: `/api`. All of these need a Bearer token. Ids are UUIDs.
+Base path: `/api`. All of these need the login cookie (Lab 8). Ids are UUIDs.
 
 | Method | Path | Role | Description |
 | --- | --- | --- | --- |
