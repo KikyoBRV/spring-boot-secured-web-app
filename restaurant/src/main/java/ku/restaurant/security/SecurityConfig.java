@@ -3,6 +3,8 @@ package ku.restaurant.security;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -57,6 +59,17 @@ public class SecurityConfig {
                     // Our public endpoints
                     .requestMatchers("/api/auth/**").permitAll()
 
+                    // Role-based endpoints (RBAC):
+                    // users and admins may read, only admins may change data.
+                    // Every pattern ends with "/**" so it also covers sub-paths such as
+                    // DELETE /api/restaurants/{id}. (A pattern of exactly "/api/restaurants"
+                    // would not match that URL and would let any logged-in user delete.)
+                    .requestMatchers(HttpMethod.GET, "/api/restaurants/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN")
+                    .requestMatchers(HttpMethod.POST, "/api/restaurants/**").hasAuthority("ROLE_ADMIN")
+                    .requestMatchers(HttpMethod.PUT, "/api/restaurants/**").hasAuthority("ROLE_ADMIN")
+                    .requestMatchers(HttpMethod.DELETE, "/api/restaurants/**").hasAuthority("ROLE_ADMIN")
+                    .requestMatchers("/admin/**").hasAuthority("ROLE_ADMIN")
+
                     // All other endpoints require authentication
                     .anyRequest().authenticated()
             );
@@ -76,8 +89,10 @@ public class SecurityConfig {
         return new Argon2PasswordEncoder(16, 32, 1, 19 * 1024, 2);
     }
 
-    // For testing with H2 only. Remove this when using MySQL or PostgreSQL.
+    // For testing with H2 only, so it exists only in the "test" profile
+    // (the lab says to remove it when using MySQL or PostgreSQL).
     @Bean
+    @Profile("test")
     public WebSecurityCustomizer webSecurityCustomizer() {
         return (web) -> web.ignoring()
                            .requestMatchers("/h2-console/**");

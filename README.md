@@ -16,7 +16,7 @@ Google OAuth login.
 
 - [x] Lab 1 - Spring Web API with Spring Data (JPA)
 - [x] Lab 2 - Spring API Authentication with JWT
-- [ ] Lab 3 - Authorization
+- [x] Lab 3 - Authorization (Spring profiles, PostgreSQL, role-based access control)
 - [ ] Lab 4 - Input Validation, Error Handling
 - [ ] Lab 5 - Logging
 - [ ] Lab 6 - Pagination
@@ -27,20 +27,51 @@ Google OAuth login.
 ## Running the backend
 
 Requires JDK 25. Maven is not needed; the Maven wrapper (`mvnw`) downloads it.
+The default `dev` profile also needs Docker (for PostgreSQL); the `test` profile does not.
+
+### 1. Create your private `.env`
 
 ```bash
 cd restaurant
-cp src/main/resources/.env.example src/main/resources/.env   # first time only
+cp src/main/resources/.env.example src/main/resources/.env
 ```
 
-The `.env` file holds private configuration and is git-ignored, so it must be
-created from `.env.example` after cloning. Then set `JWT_SECRET` in it to a
-secret of your own (the app refuses to start without one of at least 256 bits):
+`.env` holds private configuration and is git-ignored, so it must be created
+from `.env.example` after cloning. Then fill in the two secrets it asks for:
 
 ```bash
-openssl rand -hex 32     # paste the output after JWT_SECRET=
+openssl rand -hex 16   # use as SPRING_DATASOURCE_PASSWORD
+openssl rand -hex 32   # use as JWT_SECRET (the app refuses to start without 256+ bits)
+```
+
+### 2. Pick a profile
+
+| Profile | Database | When to use |
+| --- | --- | --- |
+| `dev` (default) | PostgreSQL in Docker, data survives restarts | normal development |
+| `test` | in-memory H2, nothing to install, data lost on exit, H2 console enabled | quick try-out and unit tests |
+
+**dev (PostgreSQL).** Start the database once (it reads the password from your `.env`
+and listens on localhost only), then run the app:
+
+```bash
+docker run --name postgres_restaurant -e POSTGRES_USER=manager \
+  -e POSTGRES_PASSWORD="$(grep '^SPRING_DATASOURCE_PASSWORD=' src/main/resources/.env | cut -d= -f2-)" \
+  -p 127.0.0.1:5432:5432 -d postgres:16
 ./mvnw spring-boot:run
 ```
+
+Later, `docker start postgres_restaurant` brings the same database (and its data) back.
+
+**test (H2).**
+
+```bash
+SPRING_PROFILES_ACTIVE=test ./mvnw spring-boot:run
+```
+
+The H2 console is at <http://localhost:8090/h2-console> (JDBC URL `jdbc:h2:mem:restaurant`, user/password `test`/`test`).
+
+`./mvnw test` always uses the `test` profile with a throwaway JWT secret, so it needs neither Docker nor `.env`.
 
 The API runs on <http://localhost:8090>.
 
@@ -51,7 +82,7 @@ Everything except `/api/auth/**` requires a valid JWT in the
 
 | Method | Path | Description |
 | --- | --- | --- |
-| POST | `/api/auth/signup` | Register (JSON body: `name`, `username`, `password`). New users get `ROLE_USER` |
+| POST | `/api/auth/signup` | Register (JSON body: `name`, `username`, `password`). New users always get `ROLE_USER` |
 | POST | `/api/auth/login` | Log in (JSON body: `username`, `password`); the response body is the JWT (valid 1 hour) |
 
 ```bash
@@ -69,20 +100,41 @@ Security notes:
   fields such as `id` or `createdAt` itself (mass assignment).
 - Tokens are signed with HS256; bad, tampered, expired and unsigned (`alg: none`) tokens are rejected with `401`.
 
-## Restaurant endpoints (Lab 1, now protected)
+## Lab 3: authorization (RBAC)
+
+Access is decided by the role stored with the user. The role is read from the database
+on every request, so a role change takes effect immediately.
+
+| Endpoint | `ROLE_USER` | `ROLE_ADMIN` |
+| --- | :---: | :---: |
+| `POST /api/auth/**` (signup, login) | public | public |
+| `GET /api/restaurants/**` | allowed | allowed |
+| `POST` / `PUT` / `DELETE /api/restaurants/**` | denied | allowed |
+| `/admin/**` | denied | allowed |
+| anything else | needs login | needs login |
+
+A denied request is answered with `401`, as in the lab.
+
+Signup only ever creates `ROLE_USER`. To make an admin, change the role directly in the database:
+
+```bash
+# dev profile (PostgreSQL)
+docker exec -it postgres_restaurant psql -U manager -d postgres \
+  -c "UPDATE user_info SET role = 'ROLE_ADMIN' WHERE username = 'boss';"
+```
+
+On the `test` profile, run `UPDATE USER_INFO SET ROLE = 'ROLE_ADMIN' WHERE USERNAME = 'boss'` in the H2 console instead.
+
+## Restaurant endpoints
 
 Base path: `/api`. All of these need a Bearer token. Ids are UUIDs.
 
-| Method | Path | Description |
-| --- | --- | --- |
-| GET | `/api/restaurants` | List all restaurants |
-| POST | `/api/restaurants` | Create a restaurant (JSON body: `name`, `rating`, `location`) |
-| GET | `/api/restaurants/{id}` | Get one restaurant by id |
-| PUT | `/api/restaurants` | Update a restaurant (JSON body includes `id`) |
-| DELETE | `/api/restaurants/{id}` | Delete a restaurant |
-| GET | `/api/restaurants/name/{name}` | Find a restaurant by name |
-| GET | `/api/restaurants/location/{location}` | List restaurants at a location |
-
-The in-memory H2 console is at <http://localhost:8090/h2-console>
-(JDBC URL `jdbc:h2:mem:restaurant`, user/password `test`/`test`).
-Data is lost whenever the application stops.
+| Method | Path | Role | Description |
+| --- | --- | --- | --- |
+| GET | `/api/restaurants` | user, admin | List all restaurants |
+| POST | `/api/restaurants` | admin | Create a restaurant (JSON body: `name`, `rating`, `location`) |
+| GET | `/api/restaurants/{id}` | user, admin | Get one restaurant by id |
+| PUT | `/api/restaurants` | admin | Update a restaurant (JSON body includes `id`) |
+| DELETE | `/api/restaurants/{id}` | admin | Delete a restaurant |
+| GET | `/api/restaurants/name/{name}` | user, admin | Find a restaurant by name |
+| GET | `/api/restaurants/location/{location}` | user, admin | List restaurants at a location |

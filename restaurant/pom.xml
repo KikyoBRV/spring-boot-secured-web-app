@@ -44,6 +44,13 @@
 			<artifactId>spring-boot-starter-webmvc</artifactId>
 		</dependency>
 
+		<!-- Lab 3: PostgreSQL driver for the dev profile (H2 is used by the test profile) -->
+		<dependency>
+			<groupId>org.postgresql</groupId>
+			<artifactId>postgresql</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+
 		<!-- Lab 2: Spring Security -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
