@@ -19,7 +19,7 @@ Google OAuth login.
 - [x] Lab 3 - Authorization (Spring profiles, PostgreSQL, role-based access control)
 - [x] Lab 4 - Input Validation, Error Handling
 - [x] Lab 5 - Logging
-- [ ] Lab 6 - Pagination
+- [x] Lab 6 - Pagination
 - [ ] Lab 7 - Database Encryption
 - [ ] Lab 8 - Frontend
 - [ ] Lab 9 - Google OAuth Login
@@ -217,13 +217,49 @@ Spring Security 7 adds a `FACTOR_PASSWORD` entry next to the roles (it records *
 authenticated). The log shows it separately as `using [PASSWORD]`, so `roles` only lists real roles
 (`util/AuthorityLog`).
 
+## Lab 6: pagination
+
+`GET /api/restaurants` no longer returns every restaurant; it returns one page, so the API can never be asked
+for an unbounded number of objects. All parameters are optional:
+
+| Parameter | Meaning | Default | Allowed |
+| --- | --- | --- | --- |
+| `offset` | page number, starting at 0 (page 2 is `offset=1`) | `0` | 0 - 1000000 |
+| `pageSize` | restaurants per page | `10` | 1 - 100 |
+| `sortBy` | field to sort by (ascending) | `name` | `name`, `rating`, `location`, `createdAt` |
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "localhost:8090/api/restaurants"                       # page 1
+curl -H "Authorization: Bearer $TOKEN" "localhost:8090/api/restaurants?offset=1&pageSize=10"  # page 2
+curl -H "Authorization: Bearer $TOKEN" "localhost:8090/api/restaurants?sortBy=rating&pageSize=5"
+```
+
+The response is the page DTO shape (`config/JacksonConfig`, `VIA_DTO`):
+
+```json
+{ "content": [ { "id": "...", "name": "...", "rating": 4.8, "location": "...", "createdAt": "..." } ],
+  "page": { "size": 10, "number": 0, "totalElements": 25, "totalPages": 3 } }
+```
+
+The values come from the client, so they are validated (OWASP ASVS 2.2.1) with `@Min`, `@Max` and
+`@Pattern` on the controller parameters; a bad value gets `400` with a message per parameter, e.g.
+`{"pageSize":"Page size cannot exceed 100","sortBy":"Sort by must be one of: name, rating, location, createdAt"}`.
+Without these checks a client could ask for a page of millions of rows, or sort by a field that does not
+exist (a server error). The limits were chosen like this:
+- `pageSize` max 100: the whole point of pagination.
+- `offset` max 1000000: `offset x pageSize` must fit in an int (an offset of 2147483647 gave a `500` before the cap),
+  and skipping millions of rows is slow for the database.
+- `sortBy` is an allow-list, so a client cannot name `id` or any other field.
+- The `id` is added as a second sort key, so restaurants with the same rating (or location) keep the same
+  order between requests and a page never repeats or skips a restaurant.
+
 ## Restaurant endpoints
 
 Base path: `/api`. All of these need a Bearer token. Ids are UUIDs.
 
 | Method | Path | Role | Description |
 | --- | --- | --- | --- |
-| GET | `/api/restaurants` | user, admin | List all restaurants |
+| GET | `/api/restaurants` | user, admin | One page of restaurants (`offset`, `pageSize`, `sortBy`, see Lab 6) |
 | POST | `/api/restaurants` | admin | Create a restaurant (JSON body: `name` (unique), `rating` 1-5, `location`) |
 | GET | `/api/restaurants/{id}` | user, admin | Get one restaurant by id |
 | PUT | `/api/restaurants` | admin | Update a restaurant (JSON body includes `id`) |

@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import ku.restaurant.util.LogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -21,10 +22,12 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.LinkedHashMap;
@@ -69,6 +72,31 @@ public class GlobalExceptionHandler {
                 errors.put(field, String.join("; ", messages)));
 
         logger.error("JSON Input Error: {} ({})", errors, where(request));
+
+        return new ResponseEntity<>(errors, HttpStatus.BAD_REQUEST);
+    }
+
+    // Same idea for request parameters / path variables that carry a constraint
+    // (@Min, @Max, @Pattern ... on a controller method parameter), e.g. the pagination
+    // parameters: the response says which parameter is wrong and why.
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<Map<String, String>> handleParameterValidationExceptions(
+            HandlerMethodValidationException ex, HttpServletRequest request) {
+
+        Map<String, SortedSet<String>> grouped = new TreeMap<>();
+        for (ParameterValidationResult result : ex.getParameterValidationResults()) {
+            String parameter = result.getMethodParameter().getParameterName();
+            for (MessageSourceResolvable error : result.getResolvableErrors())
+                grouped.computeIfAbsent(parameter == null ? "parameter" : parameter,
+                                        k -> new TreeSet<>())
+                       .add(String.valueOf(error.getDefaultMessage()));
+        }
+
+        Map<String, String> errors = new LinkedHashMap<>();
+        grouped.forEach((parameter, messages) ->
+                errors.put(parameter, String.join("; ", messages)));
+
+        logger.error("Request Parameter Error: {} ({})", errors, where(request));
 
         return new ResponseEntity<>(errors, HttpStatus.BAD_REQUEST);
     }
